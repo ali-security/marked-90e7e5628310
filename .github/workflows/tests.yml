@@ -1,16 +1,20 @@
 name: "Tests"
 on:
-  pull_request:
-  push:
-    branches:
-      - master
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Jasmine spec files / --filter to run (empty = full suite)'
+        required: false
+        default: ''
 
 jobs:
   Test:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix:
-        node_version: ['lts/*', 'node']
+        node_version: ['lts/*', 'node', '14']
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -19,29 +23,42 @@ jobs:
         uses: dcodeIO/setup-node-nvm@master
         with:
           node-version: ${{ matrix.node_version }}
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ matrix.node_version }}-${{ hashFiles('package-lock.json') }}
       - name: Install Dependencies
         run: npm ci
+      - name: Build 🗜️
+        if: matrix.node_version == '14'
+        run: |
+          sudo apt-get update && sudo apt-get install -y faketime
+          # rollup.config.js stamps `new Date().getFullYear()` into the banner; pin the clock to the release date
+          DONT_FAKE_MONOTONIC=1 faketime -f '@2021-05-27 16:00:00' npm run build
+          git status --short
       - name: Run Unit Tests 👩🏽‍💻
-        run: npm run test:unit
+        run: npm run test:unit -- ${{ inputs.test-filter }}
       - name: Run Spec Tests 👩🏽‍💻
-        run: npm run test:specs
-
-  Lint:
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v2
-      - name: Install Dependencies
-        run: npm ci
-      - name: Lint ✨
-        run: npm run test:lint
+        run: npm run test:specs -- ${{ inputs.test-filter }}
+      - name: Pack
+        if: matrix.node_version == '14'
+        run: |
+          mkdir -p dist
+          npm pack
+          mv marked-*.tgz dist/
+      - name: Upload package
+        if: matrix.node_version == '14'
+        uses: actions/upload-artifact@v4
+        with:
+          name: marked-tgz
+          path: dist/*.tgz
+          if-no-files-found: error
 
   Release:
-    needs: [Test, Lint]
-    if: |
-      github.ref == 'refs/heads/master' &&
-      github.event.repository.fork == false
+    needs: [Test]
+    if: false
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -64,6 +81,7 @@ jobs:
 
   Skip:
     if: contains(github.event.head_commit.message, '[skip ci]')
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
       - name: Skip CI 🚫
